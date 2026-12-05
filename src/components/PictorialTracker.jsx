@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
-import { inr } from "../lib/fmt";
+import { inr, crore } from "../lib/fmt";
 import { Btn, Badge, inputCls } from "./common";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { toast } from "sonner";
@@ -1416,6 +1416,8 @@ export default function PictorialTracker({
       "Site Grading & Boundary Wall, Control Room Building, Switchyard Equipment Foundations, Cable Trenches & Roads, Main Earthing Grid & DSLP, Fire Protection & Yard Lighting",
   });
 
+  const [allProjects, setAllProjects] = useState([]);
+
   const loadTracker = async () => {
     setLoading(true);
     try {
@@ -1429,6 +1431,19 @@ export default function PictorialTracker({
   };
 
   useEffect(() => {
+    if (!cid) return;
+    api
+      .get(`/c/${cid}/projects`)
+      .then((r) => {
+        const list = Array.isArray(r.data) ? r.data : r.data?.items || [];
+        setAllProjects(list);
+      })
+      .catch(() => {});
+  }, [cid]);
+
+  useEffect(() => {
+    setActiveTab("dashboard");
+    setInspecting(null);
     loadTracker();
   }, [cid, pid]);
 
@@ -1437,9 +1452,10 @@ export default function PictorialTracker({
   const sheets = data?.tracker?.sheets || [];
   const templates = data?.templates || {};
   const wbsList = data?.wbs || [];
-  const awardSummary = data?.project?.award_summary || project?.award_summary;
+  const activeProjectObj = data?.project || project || allProjects.find((p) => p.id === pid) || {};
+  const awardSummary = activeProjectObj?.award_summary;
 
-  // Respond to incoming WBS -> Visual jump requests or openComposer trigger
+  // Respond to incoming WBS / Task -> Visual jump requests or openComposer trigger
   useEffect(() => {
     if (!visualFocus) return;
     if (visualFocus.openComposer) {
@@ -1459,6 +1475,41 @@ export default function PictorialTracker({
       setActiveTab(targetSheet.id);
       if (targetSheet.type === "transmission_line") {
         setLineSpotlightStep(visualFocus.spotlightStep || "all");
+        if (visualFocus.itemId) {
+          const foundTw = (targetSheet.towers || []).find((t) => t.id === visualFocus.itemId);
+          if (foundTw) {
+            setInspecting({
+              sheet: targetSheet,
+              item: foundTw,
+              activeStepKey: visualFocus.stepKey || (visualFocus.spotlightStep !== "all" ? visualFocus.spotlightStep : "erection"),
+            });
+          }
+        }
+      } else if (targetSheet.type === "substation") {
+        setSubstationBayFilter(visualFocus.bayId || "all");
+        if (visualFocus.itemId) {
+          for (const b of targetSheet.bays || []) {
+            const foundEq = (b.equipment || []).find((e) => e.id === visualFocus.itemId);
+            if (foundEq) {
+              setInspecting({
+                sheet: targetSheet,
+                item: foundEq,
+                bayId: b.id,
+                activeStepKey: visualFocus.stepKey || "S4",
+              });
+              break;
+            }
+          }
+        }
+      } else if (visualFocus.itemId) {
+        const foundPkg = (targetSheet.packages || []).find((p) => p.id === visualFocus.itemId);
+        if (foundPkg) {
+          setInspecting({
+            sheet: targetSheet,
+            item: foundPkg,
+            activeStepKey: visualFocus.stepKey || (targetSheet.type === "civil" ? "C3" : "T3"),
+          });
+        }
       }
     }
   }, [visualFocus, sheets]);
@@ -1872,6 +1923,61 @@ export default function PictorialTracker({
   return (
     <div className="space-y-3.5" data-testid="pictorial-tracker-root">
       {/* ====================================================================
+          TOP PROJECT SELECTOR BAR — PROJECT-SPECIFIC PICTORIAL VIEW
+          ==================================================================== */}
+      <div
+        className="rounded-2xl border border-indigo-200/90 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-3.5 text-white shadow-xs flex flex-wrap items-center justify-between gap-3"
+        data-testid="pictorial-top-project-selector-bar"
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="rounded-md bg-emerald-500/20 border border-emerald-400/40 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+              Project-Specific Pictorial View
+            </span>
+            <label
+              htmlFor="pictorial-tracker-project-select"
+              className="text-xs font-bold text-slate-200"
+            >
+              Select Project:
+            </label>
+          </div>
+          <select
+            id="pictorial-tracker-project-select"
+            value={pid}
+            onChange={(e) => {
+              const nextPid = e.target.value;
+              if (!nextPid || nextPid === pid) return;
+              if (typeof window !== "undefined" && window.location.pathname.startsWith("/pictorial-design")) {
+                navigate(`/pictorial-design/${nextPid}`);
+              } else {
+                navigate(`/projects/${nextPid}`);
+              }
+            }}
+            data-testid="pictorial-tracker-project-select"
+            className="h-9 min-w-[280px] max-w-[540px] rounded-xl border border-indigo-400/40 bg-slate-950/90 px-3 text-xs font-extrabold text-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
+          >
+            {(allProjects.length > 0 ? allProjects : [activeProjectObj]).map((pr) => (
+              <option key={pr.id || pid} value={pr.id || pid}>
+                {pr.code} — {pr.name} ({pr.client || "EPC"})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <span className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200">
+            Client: <b className="text-white">{activeProjectObj?.client || "-"}</b>
+          </span>
+          <span className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200">
+            Contract: <b className="text-emerald-300">{crore(activeProjectObj?.contract_value || 0)}</b>
+          </span>
+          <span className="rounded-lg bg-emerald-500/20 border border-emerald-400/40 px-2.5 py-1 text-[11px] font-extrabold text-emerald-300">
+            {sheets.length} Pictorial Sheets · {summary?.project_overall_pct ?? 0}% Overall
+          </span>
+        </div>
+      </div>
+
+      {/* ====================================================================
           UNIFIED CLUTTER-FREE WORKSPACE HEADER:
           Sheet Tabs + 5-Stage EPC Process Stepper + Quick-Paint & Actions
           ==================================================================== */}
@@ -1907,15 +2013,7 @@ export default function PictorialTracker({
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200/70"
                 }`}
               >
-                <span>
-                  {sh.type === "transmission_line"
-                    ? "Transmission Line (47 Towers)"
-                    : sh.type === "substation"
-                    ? "Substation Bays (S1–S10)"
-                    : sh.type === "civil"
-                    ? "Civil Chevrons"
-                    : "O&M Tracker"}
-                </span>
+                <span>{sh.short_tab || sh.title}</span>
                 <span
                   className={`px-1.5 py-0.2 rounded text-[10px] font-bold tabular-nums ${
                     activeTab === sh.id ? "bg-white/20 text-white" : "bg-white text-slate-800"
@@ -2014,7 +2112,10 @@ export default function PictorialTracker({
               <span className="font-mono font-bold text-slate-800">{pipelineStats.wbs_count || leafWbs.length || 12} Heads</span>
             </div>
             <div className="text-xs font-bold text-slate-900 mt-0.5 flex items-center justify-between">
-              <span>47 Towers · 6 Bays</span>
+              <span>
+                {summary?.line_towers_total || 0} {lineSheetRef?.unit_label || "Towers/Posts"} ·{" "}
+                {summary?.bay_summaries?.length || 0} Bays
+              </span>
               <span className="text-[11px] text-blue-700">Interactive WBS →</span>
             </div>
           </button>
@@ -2550,8 +2651,14 @@ ${placemarks}
               {/* Left 7 cols: Interactive SVG Geospatial Lat-Long Alignment Map */}
               <div className="lg:col-span-7 rounded-xl border border-slate-700 bg-slate-950/90 p-2.5">
                 <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-                  <span>WGS-84 Corridor Alignment: 21.4942°N, 86.9318°E → 21.6810°N, 87.1045°E</span>
-                  <span className="text-emerald-400 font-mono">RoW Buffer: 35m · River & Highway Crossings Plotted</span>
+                  <span>
+                    Corridor Alignment: {lineSheetRef?.start_gantry || activeProjectObj?.code || "Start Gantry"} →{" "}
+                    {lineSheetRef?.end_gantry || activeProjectObj?.state || "Receiving End"}
+                  </span>
+                  <span className="text-emerald-400 font-mono">
+                    {lineSheetRef?.line_length_km ? `${lineSheetRef.line_length_km} km` : "Corridor"} ·{" "}
+                    {summary?.line_towers_total || (lineSheetRef?.towers || []).length} Locations Plotted
+                  </span>
                 </div>
                 <svg viewBox="0 0 620 110" className="w-full h-24 select-none">
                   {/* Grid lines */}
@@ -2560,10 +2667,14 @@ ${placemarks}
                   <line x1="0" y1="85" x2="620" y2="85" stroke="#1E293B" strokeWidth="1" />
                   {/* River Crossing Polygon */}
                   <path d="M 240 0 Q 260 55 245 110 L 275 110 Q 290 55 270 0 Z" fill="#0284C7" fillOpacity="0.25" />
-                  <text x="262" y="14" fontSize="8" fill="#38BDF8" textAnchor="middle">Subarnarekha River Span</text>
-                  {/* NH-16 Crossing */}
+                  <text x="262" y="14" fontSize="8" fill="#38BDF8" textAnchor="middle">
+                    {(activeProjectObj?.code || "").includes("NWR") ? "Luni / Jawai River Span" : "Major River Crossing Span"}
+                  </text>
+                  {/* Highway / Rail Crossing */}
                   <line x1="430" y1="0" x2="415" y2="110" stroke="#F59E0B" strokeWidth="2" strokeDasharray="4 3" />
-                  <text x="435" y="14" fontSize="8" fill="#FBBF24">NH-16 / Rail Crossing</text>
+                  <text x="435" y="14" fontSize="8" fill="#FBBF24">
+                    {(activeProjectObj?.code || "").includes("NWR") ? "DFCCIL / NH-62 Crossing" : "Highway / Rail Crossing"}
+                  </text>
 
                   {/* Corridor Polyline */}
                   <polyline
@@ -3813,44 +3924,31 @@ ${placemarks}
           ==================================================================== */}
       {activeTab === "registers" && (
         <div className="space-y-4" data-testid="visual-registers-view">
-          {/* Attached Awarded Work PDFs & OPTCL Price Component Schedule */}
+          {/* Attached Awarded Work PDFs & Contract Price Component Schedule */}
           <Card className="p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  Awarded Turnkey Contract Documents & Pictorial Tracking Specification
+                  {activeProjectObj?.code} — Awarded Contract Documents & Pictorial Tracking Specification
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Attached OPTCL Supply & Erection/Civil Purchase Orders and Pictorial Progress Tracking System Standard
+                  {activeProjectObj?.name} · {activeProjectObj?.client || "Client"} · LOA / Tender{" "}
+                  {awardSummary?.tender_ref || activeProjectObj?.loa_no || "-"}
                 </p>
               </div>
-              {awardSummary && (
-                <Badge tone="green">
-                  Combined Turnkey Value: {inr(awardSummary.combined_turnkey_total)}
-                </Badge>
-              )}
+              <Badge tone="green">
+                Combined Turnkey Value: {inr(awardSummary?.combined_turnkey_total || activeProjectObj?.contract_value || 0)}
+              </Badge>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
               {(
                 awardSummary?.documents || [
                   {
-                    title: "Pictorial Progress Tracking System — Line, Substation & Civil Standard",
+                    title: `${activeProjectObj?.code || "Project"} — Pictorial Progress Tracking System Standard`,
                     ref: "Visual Tracking Manual & Grammar (v1.0)",
                     url: "/assets/aistudio/Pictorial_Progress_Tracking_System_Line_and_Substation_c34c83ec.pdf",
                     pages: 37,
-                  },
-                  {
-                    title: "OPTCL Purchase Order 4200002251/A — Supply of Goods (₹ 102.30 Cr)",
-                    ref: "PO 4200002251/A · Ref 1090 Dt 23.11.2026",
-                    url: "/assets/aistudio/20261123201657.pdf_bee9a052.pdf",
-                    pages: 26,
-                  },
-                  {
-                    title: "OPTCL Service Order 4200002251/B — Erection & Civil Works (₹ 73.40 Cr)",
-                    ref: "PO 4200002251/B · Ref 1091 Dt 23.11.2026",
-                    url: "/assets/aistudio/20261123202219_compressed.pdf_70a5b728.pdf",
-                    pages: 80,
                   },
                 ]
               ).map((doc, idx) => (
@@ -3881,10 +3979,10 @@ ${placemarks}
                   <thead>
                     <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
                       <th className="py-2 px-3 text-left">Code</th>
-                      <th className="py-2 px-3 text-left">Order No.</th>
-                      <th className="py-2 px-3 text-left">OPTCL Price Component Head</th>
+                      <th className="py-2 px-3 text-left">Order / Schedule Ref</th>
+                      <th className="py-2 px-3 text-left">Contract Schedule / Price Component Head</th>
                       <th className="py-2 px-3 text-right">Excl. GST (₹)</th>
-                      <th className="py-2 px-3 text-right">Incl. 18% GST (₹)</th>
+                      <th className="py-2 px-3 text-right">Incl. GST / Total (₹)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">

@@ -17,6 +17,7 @@ import * as I from "lucide-react";
 import { OngoingProjectsKpiSection } from "@/pages/Dashboard";
 import PictorialTracker from "@/components/PictorialTracker";
 import PredictiveForecastPanel from "@/components/PredictiveForecastPanel";
+import PictorialDesignStudio from "@/pages/PictorialDesignStudio";
 
 export function Projects() {
   const nav = useNavigate();
@@ -39,25 +40,42 @@ export function Projects() {
     }
   }, [cid]);
 
-  const optclProj = (dashData?.projects || []).find(
-    (p) => (p.code || "").includes("OD-2605") || (p.id || "").includes("optcl")
-  );
+  const selectedProjObj =
+    (dashData?.projects || []).find((p) => p.id === selectedProjId) ||
+    dashData?.projects?.[0] ||
+    null;
 
   return (
     <div className="fade-up space-y-4 max-w-[1600px] mx-auto">
       <PageHeader
         title="Award & EPC Projects"
-        subtitle="Monitor ongoing EPC project KPIs, build Pictorial Visual Representations (O&M, Grid Substation, Transmission Line, Railway OHE, Civil Buildings, Civil Roads or Hybrid Mixture), and manage the projects register."
+        subtitle="Select a project on top to open its dedicated Project-Specific Pictorial Visual Tracker & A–Z Design Studio, or monitor ongoing EPC project KPIs."
       >
-        {optclProj && (
-          <Btn
-            variant="accent"
-            onClick={() => nav(`/projects/${optclProj.id}`)}
-            data-testid="open-optcl-pictorial-btn"
-          >
-            <I.Layers className="w-3.5 h-3.5 mr-1" />
-            OPTCL 400/220kV Baisinga Pictorial Tracker
-          </Btn>
+        {dashData?.projects?.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedProjId}
+              onChange={(e) => setSelectedProjId(e.target.value)}
+              data-testid="projects-top-project-select"
+              className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-900"
+            >
+              {(dashData.projects || []).map((pr) => (
+                <option key={pr.id} value={pr.id}>
+                  {pr.code} — {pr.name}
+                </option>
+              ))}
+            </select>
+            <Btn
+              variant="brand"
+              onClick={() =>
+                nav(`/projects/${selectedProjObj?.id || dashData.projects[0].id}`)
+              }
+              data-testid="open-selected-project-pictorial-btn"
+            >
+              <I.Layers className="w-3.5 h-3.5 mr-1" />
+              Open {selectedProjObj?.code || "Project"} Pictorial View →
+            </Btn>
+          </div>
         )}
         <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
           <button
@@ -159,9 +177,12 @@ function inferVisualTargetFromWbs(w) {
     return {
       sheetId: w.visual_sheet_id,
       componentKey: w.visual_component_key,
-      sheetType: "transmission_line",
-      spotlightStep: "all",
-      label: "Visual Sheet",
+      bayId: w.visual_bay_id || "all",
+      itemId: w.visual_item_id || null,
+      stepKey: w.visual_step_key || null,
+      sheetType: "substation",
+      spotlightStep: w.visual_step_key || "all",
+      label: w.visual_link_label || "Visual Sheet",
     };
   }
   const nm = String(w.name || "").toLowerCase();
@@ -225,10 +246,14 @@ function WbsTree({ cid, rows, project, onUpdated, onJumpToVisual }) {
     if (w.level === 1 && catFilter === "all" && !search.trim()) return true;
     const nm = `${w.code || ""} ${w.name || ""}`.toLowerCase();
     if (search.trim() && !nm.includes(search.trim().toLowerCase())) return false;
-    if (catFilter === "substation") return nm.includes("substation") || nm.includes("gss");
-    if (catFilter === "line") return nm.includes("line") || nm.includes("tower");
-    if (catFilter === "civil") return nm.includes("civil");
-    if (catFilter === "bay_ict") return nm.includes("bay") || nm.includes("transformer") || nm.includes("ict") || nm.includes("spare");
+    if (catFilter === "substation")
+      return nm.includes("substation") || nm.includes("gss") || nm.includes("tss") || nm.includes("sp") || nm.includes("traction");
+    if (catFilter === "line")
+      return nm.includes("line") || nm.includes("tower") || nm.includes("corridor") || nm.includes("gantry") || nm.includes("ohe");
+    if (catFilter === "civil")
+      return nm.includes("civil") || nm.includes("building") || nm.includes("foundation") || nm.includes("earth");
+    if (catFilter === "bay_ict")
+      return nm.includes("bay") || nm.includes("transformer") || nm.includes("ict") || nm.includes("scada") || nm.includes("rtu") || nm.includes("spare");
     return true;
   });
 
@@ -285,10 +310,10 @@ function WbsTree({ cid, rows, project, onUpdated, onJumpToVisual }) {
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             ["all", `All WBS (${leafItems.length})`],
-            ["substation", "Substation"],
-            ["line", "220kV Line"],
-            ["civil", "Civil Works"],
-            ["bay_ict", "Bay Ext & ICT"],
+            ["substation", "Substation / TSS / SP"],
+            ["line", "Line / Corridor Posts"],
+            ["civil", "Civil & Buildings"],
+            ["bay_ict", "Transformers, Bays & SCADA"],
           ].map(([k, label]) => (
             <button
               key={k}
@@ -995,6 +1020,7 @@ export function ProjectDetail() {
   const nav = useNavigate();
   const [d, setD] = useState(null);
   const [wbs, setWbs] = useState([]);
+  const [allProjects, setAllProjects] = useState([]);
   const [k, setK] = useState(0);
   const [raModalOpen, setRaModalOpen] = useState(false);
   const [projTab, setProjTab] = useState("pictorial");
@@ -1005,8 +1031,21 @@ export function ProjectDetail() {
   );
   const actions = useRegActions(cid);
   useEffect(() => {
-    api.get(`/c/${cid}/projects/${id}/overview`).then((r) => setD(r.data));
-    api.get(`/c/${cid}/r/wbs`, { params: { project_id: id } }).then((r) => setWbs(r.data));
+    if (!cid) return;
+    api
+      .get(`/c/${cid}/projects`)
+      .then((r) => setAllProjects(Array.isArray(r.data) ? r.data : r.data?.items || []))
+      .catch(() => {});
+  }, [cid]);
+  useEffect(() => {
+    api
+      .get(`/c/${cid}/projects/${id}/overview`)
+      .then((r) => setD(r.data))
+      .catch(() => {});
+    api
+      .get(`/c/${cid}/r/wbs`, { params: { project_id: id } })
+      .then((r) => setWbs(r.data))
+      .catch(() => {});
   }, [id, cid, k]);
   if (!d) return "Loading project…";
   const p = d.project;
@@ -1015,6 +1054,25 @@ export function ProjectDetail() {
   return (
     <div className="fade-up">
       <PageHeader title={`${p.code} · ${p.name}`} subtitle={`${p.client} · LOA ${p.loa_no || "-"} · ${dmy(p.start_date)} → ${dmy(p.end_date)}`}>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] font-bold text-slate-600">Select Project:</span>
+          <select
+            value={id}
+            onChange={(e) => {
+              if (e.target.value && e.target.value !== id) {
+                nav(`/projects/${e.target.value}`);
+              }
+            }}
+            data-testid="project-detail-top-project-select"
+            className="h-8 max-w-[340px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-extrabold text-slate-900"
+          >
+            {(allProjects.length > 0 ? allProjects : [p]).map((pr) => (
+              <option key={pr.id} value={pr.id}>
+                {pr.code} — {pr.name}
+              </option>
+            ))}
+          </select>
+        </div>
         <Badge>{p.status}</Badge>{p.archived && <Badge t="grey">Archived read-only · margin frozen {p.frozen_margin_pct}%</Badge>}
         <Btn
           variant={projTab === "pictorial" ? "brand" : "outline"}
@@ -1024,14 +1082,11 @@ export function ProjectDetail() {
           <I.Layers className="w-3.5 h-3.5 mr-1" /> Pictorial Visual Tracker
         </Btn>
         <Btn
-          variant="outline"
-          onClick={() => {
-            setProjTab("pictorial");
-            setVisualFocus({ openComposer: true, ts: Date.now() });
-          }}
-          data-testid="project-header-compose-visual-btn"
+          variant={projTab === "design_studio" ? "brand" : "outline"}
+          onClick={() => setProjTab("design_studio")}
+          data-testid="project-header-design-studio-btn"
         >
-          <I.Plus className="w-3.5 h-3.5 mr-1" /> Build / Mix Visual Components
+          <I.Compass className="w-3.5 h-3.5 mr-1" /> A–Z Pictorial Design Studio
         </Btn>
         <Btn onClick={() => setRaModalOpen(true)} data-testid="project-generate-ra-btn">
           <I.FileSpreadsheet className="w-3.5 h-3.5 mr-1" /> Generate RA Bill from DPRs
@@ -1053,6 +1108,7 @@ export function ProjectDetail() {
         <TabsList className="bg-white border flex-wrap h-auto">
           {[
             ["pictorial", "Pictorial Visual Tracker"],
+            ["design_studio", "A–Z Pictorial Design Studio"],
             ["overview", "Overview"],
             ["forecast", "Predictive Forecast (CI)"],
             ["tasks", "Project Tasks"],
@@ -1092,6 +1148,13 @@ export function ProjectDetail() {
             onOpenRaModal={() => setRaModalOpen(true)}
           />
         </TabsContent>
+        <TabsContent value="design_studio" className="space-y-4">
+          <PictorialDesignStudio
+            embeddedPid={id}
+            isEmbedded={true}
+            onProjectChanged={() => setK((v) => v + 1)}
+          />
+        </TabsContent>
         <TabsContent value="overview" className="space-y-4">
           <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -1099,13 +1162,61 @@ export function ProjectDetail() {
                 Pictorial Progress Tracking System Integrated
               </div>
               <div className="text-sm font-semibold text-slate-900 mt-0.5">
-                Interactive House-per-Tower Transmission Line, Substation Bay S1–S10 Equipment Tiles, Civil 6-Step Chevrons & O&M Visual Tracker
+                Interactive House-per-Tower Transmission Line / Railway Corridor, Substation Bay S1–S10 Equipment Tiles, Civil 6-Step Chevrons & SCADA/O&M Visual Tracker
               </div>
             </div>
             <Btn onClick={() => setProjTab("pictorial")} data-testid="overview-open-pictorial-btn">
               <I.Layers className="w-3.5 h-3.5 mr-1" /> Open Pictorial Visual Tracker →
             </Btn>
           </div>
+
+          {p.award_summary?.documents?.length > 0 && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-4 space-y-3" data-testid="project-attached-documents-panel">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-blue-900">
+                    Attached Contract & NIT Reference Documents · {p.award_summary.project_no}
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    {p.award_summary.tender_ref} · Total Turnkey Value: <b>{inr(p.award_summary.combined_turnkey_total || p.contract_value)}</b>
+                  </div>
+                </div>
+                <Btn variant="outline" onClick={() => setProjTab("docs")}>
+                  <I.FileText className="w-3.5 h-3.5 mr-1" /> View Drawings & Documents Register
+                </Btn>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                {p.award_summary.documents.map((doc, idx) => (
+                  <a
+                    key={idx}
+                    href={doc.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg border border-blue-200 bg-white p-3 hover:border-blue-500 transition flex items-start justify-between gap-2"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">{doc.title}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">{doc.ref} · {doc.pages} Pages</div>
+                    </div>
+                    <I.ExternalLink className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                  </a>
+                ))}
+              </div>
+              {p.award_summary.milestones_schedule_i?.length > 0 && (
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1">
+                  {p.award_summary.milestones_schedule_i.map((ms, idx) => (
+                    <div key={idx} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
+                      <div className="font-bold text-slate-900">{ms.milestone}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        Min {ms.min_financial_pct}% · {crore(ms.target_amount)}
+                      </div>
+                      <div className="text-[10.5px] font-semibold text-emerald-700 mt-1">{ms.status}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {/* INTERNATIONAL EPC GOVERNANCE, MULTI-CURRENCY & PMI EARNED VALUE MANAGEMENT (EVM) PANEL */}
           <div className="rounded-xl border border-indigo-200 bg-white p-4 space-y-3" data-testid="project-international-evm-panel">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -1315,9 +1426,18 @@ export function ProjectDetail() {
         </TabsContent>
         <TabsContent value="tasks" className="space-y-3">
           <div className="bg-blue-50 border border-blue-200 rounded p-2.5 text-[12px]">
-            <b>Execution Flow:</b> Assign Project Tasks linked to WBS items → Site Engineers log daily progress in <b>DPRs</b> → Accounts combines non-billed DPRs into <b>Project RA Bills</b>.
+            <b>Execution Flow:</b> Every Task & Micro Sub-Task is linked to a Schedule-G <b>WBS Item</b> and its <b>Pictorial Visual Representation</b> → Site Engineers log daily progress in <b>DPRs</b> → Accounts combines non-billed DPRs into <b>Project RA Bills</b>.
           </div>
-          <RegisterTable reg="tasks" filter={F} title="Project Execution Tasks" reloadKey={k} />
+          <ProjectTasksPictorialBreakdown
+            cid={cid}
+            projectId={id}
+            reloadKey={k}
+            onJumpToVisual={(target) => {
+              setVisualFocus({ ...target, ts: Date.now() });
+              setProjTab("pictorial");
+            }}
+          />
+          <RegisterTable reg="tasks" filter={F} title="Project Execution Tasks Register (Add / Edit)" reloadKey={k} />
         </TabsContent>
         <TabsContent value="wbs" className="space-y-3">
           <WbsTree
@@ -1595,3 +1715,141 @@ function ProjectSeamlessWorkflowRibbon({ cid, pid, project, reloadKey, onReload,
     </div>
   );
 }
+
+function ProjectTasksPictorialBreakdown({ cid, projectId, reloadKey, onJumpToVisual }) {
+  const [tasks, setTasks] = useState([]);
+
+  const loadTasks = () => {
+    if (!cid || !projectId) return;
+    api
+      .get(`/c/${cid}/r/tasks`, { params: { project_id: projectId } })
+      .then((r) => setTasks(r.data || []))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadTasks();
+  }, [cid, projectId, reloadKey]);
+
+  const toggleSubtask = async (task, subIdx) => {
+    const nextSubs = (task.subtasks || []).map((st, i) =>
+      i === subIdx ? { ...st, done: !st.done } : st
+    );
+    const allDone = nextSubs.length > 0 && nextSubs.every((s) => s.done);
+    try {
+      await api.put(`/c/${cid}/r/tasks/${task.id}`, {
+        ...task,
+        subtasks: nextSubs,
+        status: allDone ? "Completed" : "In Progress",
+      });
+      loadTasks();
+      toast.success("Micro sub-task status updated");
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  if (!tasks.length) return null;
+
+  return (
+    <div
+      className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3"
+      data-testid="project-tasks-pictorial-breakdown"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+        <div>
+          <div className="text-xs font-bold text-slate-900">
+            Detailed Task & Micro Sub-Task Breakdown Linked to Pictorial Representations
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Click any micro sub-task checkbox to toggle completion, or click &ldquo;Open Pictorial Micro View&rdquo; to inspect its linked Substation Bay, Switching Post, Civil Building or SCADA package.
+          </div>
+        </div>
+        <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+          {tasks.length} WBS-Linked Execution Tasks
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {tasks.map((t) => {
+          const subs = Array.isArray(t.subtasks) ? t.subtasks : [];
+          const doneCount = subs.filter((s) => s.done).length;
+          const pct = subs.length > 0 ? Math.round((doneCount / subs.length) * 100) : t.status === "Completed" ? 100 : 50;
+          return (
+            <div
+              key={t.id}
+              className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-col justify-between gap-2.5"
+              data-testid={`task-pictorial-card-${t.id}`}
+            >
+              <div className="space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {t.wbs_code && (
+                        <span className="rounded bg-indigo-100 text-indigo-900 border border-indigo-200 px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                          WBS {t.wbs_code}
+                        </span>
+                      )}
+                      <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        Assignee: {t.assignee || "Site Lead"}
+                      </span>
+                      <span className="rounded bg-emerald-100 text-emerald-900 px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                        {pct}% ({doneCount}/{subs.length} Micro Sub-Tasks)
+                      </span>
+                    </div>
+                    <div className="text-xs font-bold text-slate-900 leading-snug pt-0.5">
+                      {t.title}
+                    </div>
+                  </div>
+                </div>
+
+                {subs.length > 0 && (
+                  <div className="space-y-1 bg-white rounded-lg border border-slate-200/80 p-2">
+                    {subs.map((st, idx) => (
+                      <label
+                        key={idx}
+                        className="flex items-start gap-2 text-[11.5px] cursor-pointer hover:bg-slate-50 rounded px-1 py-0.5"
+                      >
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 accent-emerald-600"
+                          checked={Boolean(st.done)}
+                          onChange={() => toggleSubtask(t, idx)}
+                        />
+                        <span className={st.done ? "line-through text-slate-400" : "text-slate-800 font-medium"}>
+                          {st.title}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between pt-1 border-t border-slate-200/70 text-[11px]">
+                <span className="text-slate-500">Due: {dmy(t.due_date)}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onJumpToVisual?.({
+                      sheetId: t.visual_sheet_id || null,
+                      bayId: t.visual_bay_id || "all",
+                      itemId: t.visual_item_id || null,
+                      sheetType: "substation",
+                      spotlightStep: "all",
+                    })
+                  }
+                  data-testid={`task-jump-pictorial-${t.id}`}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white px-2.5 py-1 text-[11px] font-bold transition"
+                >
+                  <span>Open Linked Pictorial Micro Representation</span>
+                  <span>→</span>
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+

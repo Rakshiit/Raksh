@@ -30,6 +30,7 @@ import {
   Sparkles,
   CalendarClock,
   ShieldAlert,
+  Compass,
 } from "lucide-react";
 
 const TIMELINE_BADGE_TONE = {
@@ -551,6 +552,14 @@ export function OngoingProjectsKpiSection({
                     )}
                     <button
                       type="button"
+                      onClick={() => nav(`/pictorial-design/${p.id}`)}
+                      data-testid={`open-project-pictorial-studio-${p.code}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium border border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 transition-colors"
+                    >
+                      <Compass className="w-3.5 h-3.5" /> Pictorial Studio
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => nav(`/projects/${p.id}`)}
                       data-testid={`open-project-${p.code}`}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium brand-btn"
@@ -778,7 +787,10 @@ export default function Dashboard() {
   const [showThemeStudio, setShowThemeStudio] = useState(false);
 
   useEffect(() => {
-    api.get(`/c/${cid}/dashboard`).then((r) => setD(r.data));
+    api
+      .get(`/c/${cid}/dashboard`)
+      .then((r) => setD(r.data))
+      .catch(() => {});
   }, [cid]);
 
   if (!d) {

@@ -81,6 +81,13 @@ api.interceptors.response.use(
       }
     }
 
+    // Auto-retry transient GET network errors (e.g. during server reload/warm-up)
+    if (method === "GET" && !e.response && !e._forcedOffline && (cfg._retryCount || 0) < 2) {
+      cfg._retryCount = (cfg._retryCount || 0) + 1;
+      await new Promise((r) => setTimeout(r, 400 * cfg._retryCount));
+      return api.request(cfg);
+    }
+
     if (e?.response?.status === 401 && !cfg.url?.includes("/auth/login") && !window.location.pathname.startsWith("/v/")) {
       safeStorage.removeItem("erp_token");
     }

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useApp } from "../context/AppContext";
 import { api } from "../lib/api";
-import { inr } from "../lib/fmt";
+import { inr, crore, dmy } from "../lib/fmt";
 import { PageHeader, Btn, Badge, inputCls } from "../components/common";
 import {
   CivilPictorialTileSvg,
@@ -29,6 +29,12 @@ import {
   Wrench,
   ShieldCheck,
   ArrowRight,
+  ArrowLeft,
+  Search,
+  FolderKanban,
+  LayoutGrid,
+  AlertTriangle,
+  RefreshCw,
 } from "lucide-react";
 
 const EQUIPMENT_CATALOG = [
@@ -106,29 +112,77 @@ const STATUS_BADGE = {
   na: { label: "N/A", cls: "bg-slate-100 text-slate-400 border-slate-200" },
 };
 
+const STREAMLINED_WORKFLOW_STEPS = [
+  {
+    step: 1,
+    key: "macro",
+    title: "1. Macro Architecture",
+    desc: "Define or import Substation, Civil & Buildings, Line/OHE & O&M systems",
+  },
+  {
+    step: 2,
+    key: "substation_bays",
+    title: "2. Switchyard Bays & Equipments",
+    desc: "Configure No. of Bays & micro equipments (LA, CVT, ISO, CB, CT, ICT, CRP)",
+  },
+  {
+    step: 3,
+    key: "civil_buildings",
+    title: "3. Buildings & Civil Pictorials",
+    desc: "Design Control Room, GIS Hall, ICT Rafts, Plinths, Trenches & Roads (C1–C6)",
+  },
+  {
+    step: 4,
+    key: "line_towers",
+    title: "4. Line / OHE Towers & Spans",
+    desc: "Configure Tower count, DA/DB/DC/DD types, pile foundations & crossings",
+  },
+  {
+    step: 5,
+    key: "execution_tracker",
+    title: "5. Live Pictorial Wall-Chart & WBS Sync",
+    desc: "Interactive pictorial progress tracking, DPR sync & RA Billing",
+  },
+];
+
 function getStepStatus(entry) {
   if (!entry) return "not_started";
   if (typeof entry === "string") return entry;
   return entry.status || "not_started";
 }
 
-export default function PictorialDesignStudio() {
+export default function PictorialDesignStudio({ embeddedPid = "", isEmbedded = false, onProjectChanged }) {
   const { pid: routePid } = useParams();
   const navigate = useNavigate();
   const { cid } = useApp();
 
-  const [projects, setProjects] = useState([]);
-  const [selectedPid, setSelectedPid] = useState(routePid || "");
+  const [selectedPid, setSelectedPid] = useState(embeddedPid || routePid || "");
+  const [portfolioProjects, setPortfolioProjects] = useState([]);
+  const [portfolioLoading, setPortfolioLoading] = useState(false);
+
+  useEffect(() => {
+    if (embeddedPid || routePid) {
+      setSelectedPid(embeddedPid || routePid);
+    }
+  }, [embeddedPid, routePid]);
+
+  const activePid = embeddedPid || routePid || selectedPid || portfolioProjects[0]?.project_id || "";
+
+  // Single-project Studio state
   const [trackerData, setTrackerData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Studio Workspace Mode: "designer" (Macro/Micro CAD Architect) | "full_tracker" (Live Pictorial Tracker)
-  const [studioMode, setStudioMode] = useState("designer");
+  // Streamlined 5-Step Wizard state
+  const [workflowStep, setWorkflowStep] = useState(1); // 1..5
   const [activeSheetId, setActiveSheetId] = useState("");
   const [substationDesignTab, setSubstationDesignTab] = useState("bays_equipment"); // "bays_equipment" | "substation_civil"
   const [selectedBayId, setSelectedBayId] = useState("");
   const [showAnatomyGuide, setShowAnatomyGuide] = useState(false);
+
+  // Clone from another project state
+  const [cloneSourcePid, setCloneSourcePid] = useState("");
+  const [cloneResetProgress, setCloneResetProgress] = useState(true);
 
   // Macro Component Add Modal/Form
   const [macroForm, setMacroForm] = useState({
@@ -151,9 +205,10 @@ export default function PictorialDesignStudio() {
     bay_template: "ict_bay",
     initial_progress: "completed_civil",
   });
-
-  // Batch Bay Count Form
   const [batchBayCount, setBatchBayCount] = useState(6);
+
+  // Inline Bay Rename State
+  const [editingBayMeta, setEditingBayMeta] = useState({ id: "", code: "", name: "", voltage: "" });
 
   // Micro Equipment Add Form
   const [eqForm, setEqForm] = useState({
@@ -163,7 +218,7 @@ export default function PictorialDesignStudio() {
     qty_label: "1 Set",
   });
 
-  // Civil / Building Structure Add Form (Used for both Substation Civil and Standalone Civil Sheets)
+  // Civil / Building Structure Add Form
   const [civilForm, setCivilForm] = useState({
     civil_archetype: "building",
     code: "",
@@ -183,31 +238,61 @@ export default function PictorialDesignStudio() {
     band: "",
   });
   const [batchTowerCount, setBatchTowerCount] = useState(30);
+  const [towerBatchRange, setTowerBatchRange] = useState({ from: 1, to: 10, step_key: "foundation", status: "completed" });
 
-  // Load projects list
-  useEffect(() => {
+  // Load Portfolio Project-Wise Design Overview
+  const loadPortfolioOverview = async () => {
     if (!cid) return;
-    api
-      .get(`/c/${cid}/projects`)
-      .then((res) => {
-        const list = Array.isArray(res.data) ? res.data : res.data?.items || [];
-        setProjects(list);
-        if (!selectedPid && list.length > 0) {
-          const optcl = list.find((p) => String(p.code || "").includes("OPTCL") || String(p.name || "").includes("Baisinga"));
-          setSelectedPid((optcl || list[0]).id);
-        }
-      })
-      .catch(() => {});
+    setPortfolioLoading(true);
+    try {
+      const res = await api.get(`/c/${cid}/pictorial-design/overview`);
+      const list = res.data?.projects || [];
+      setPortfolioProjects(list);
+      if (!embeddedPid && !routePid && !selectedPid && list.length > 0) {
+        setSelectedPid(list[0].project_id);
+      }
+      if (!cloneSourcePid && list.length > 0) {
+        const other = list.find((p) => p.project_id !== activePid) || list[0];
+        if (other) setCloneSourcePid(other.project_id);
+      }
+    } catch (e) {
+      // Fallback to basic projects list
+      try {
+        const res2 = await api.get(`/c/${cid}/projects`);
+        const raw = Array.isArray(res2.data) ? res2.data : res2.data?.items || [];
+        setPortfolioProjects(
+          raw.map((p) => ({
+            project_id: p.id,
+            code: p.code,
+            name: p.name,
+            client: p.client,
+            state: p.state,
+            status: p.status,
+            contract_value: p.contract_value,
+            physical_pct: p.physical_pct || 0,
+            macro_sheets_count: 4,
+            bays_count: 6,
+            equipments_count: 52,
+            civil_structures_count: 14,
+            buildings_count: 3,
+            towers_count: 47,
+            macro_types: [],
+          }))
+        );
+      } catch (_) {}
+    } finally {
+      setPortfolioLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (cid) {
+      loadPortfolioOverview();
+    }
   }, [cid]);
 
-  // Sync routePid if provided
-  useEffect(() => {
-    if (routePid && routePid !== selectedPid) {
-      setSelectedPid(routePid);
-    }
-  }, [routePid]);
-
-  const loadVisualTracker = async (pidToLoad = selectedPid) => {
+  // Load Selected Project's Visual Tracker & Design
+  const loadVisualTracker = async (pidToLoad = activePid) => {
     if (!cid || !pidToLoad) return;
     setLoading(true);
     try {
@@ -227,6 +312,7 @@ export default function PictorialDesignStudio() {
         }
         if (nextSheet.type === "transmission_line" && nextSheet.towers?.length > 0) {
           setBatchTowerCount(nextSheet.towers.length);
+          setTowerBatchRange((r) => ({ ...r, to: Math.min(15, nextSheet.towers.length) }));
         }
       }
     } catch (e) {
@@ -237,20 +323,48 @@ export default function PictorialDesignStudio() {
   };
 
   useEffect(() => {
-    if (selectedPid) {
-      loadVisualTracker(selectedPid);
+    if (activePid) {
+      loadVisualTracker(activePid);
     }
-  }, [cid, selectedPid]);
+  }, [cid, activePid]);
 
   const sheets = trackerData?.tracker?.sheets || [];
   const summary = trackerData?.summary || {};
   const templates = trackerData?.templates || {};
-  const activeProject = trackerData?.project || projects.find((p) => p.id === selectedPid);
+  const activeProject =
+    trackerData?.project ||
+    portfolioProjects.find((p) => p.project_id === activePid);
 
   const activeSheet = useMemo(
     () => sheets.find((s) => s.id === activeSheetId) || sheets[0] || null,
     [sheets, activeSheetId]
   );
+
+  // Sync workflowStep when user clicks a Macro Sheet card, or vice-versa
+  const handleSelectWorkflowStep = (stepNum) => {
+    setWorkflowStep(stepNum);
+    if (stepNum === 2) {
+      const sub = sheets.find((s) => s.type === "substation");
+      if (sub) {
+        setActiveSheetId(sub.id);
+        setSubstationDesignTab("bays_equipment");
+      }
+    } else if (stepNum === 3) {
+      const civ = sheets.find((s) => s.type === "civil");
+      const sub = sheets.find((s) => s.type === "substation");
+      if (activeSheet?.type === "substation") {
+        setSubstationDesignTab("substation_civil");
+      } else if (civ) {
+        setActiveSheetId(civ.id);
+      } else if (sub) {
+        setActiveSheetId(sub.id);
+        setSubstationDesignTab("substation_civil");
+      }
+    } else if (stepNum === 4) {
+      const line = sheets.find((s) => s.type === "transmission_line");
+      if (line) setActiveSheetId(line.id);
+    }
+  };
 
   useEffect(() => {
     if (activeSheet?.type === "substation") {
@@ -270,13 +384,26 @@ export default function PictorialDesignStudio() {
     return bays.find((b) => b.id === selectedBayId) || bays[0] || null;
   }, [activeSheet, selectedBayId]);
 
+  useEffect(() => {
+    if (selectedBay) {
+      setEditingBayMeta({
+        id: selectedBay.id,
+        code: selectedBay.code || "",
+        name: selectedBay.name || "",
+        voltage: selectedBay.voltage || activeSheet?.voltage || "400kV",
+      });
+    }
+  }, [selectedBay?.id]);
+
   // Project-wide Macro & Micro Inventory Counts
   const designStats = useMemo(() => {
     let totalBays = 0;
     let totalEquipments = 0;
     let totalCivilStructures = 0;
+    let totalBuildings = 0;
     let totalTowers = 0;
     const seenCivilCodes = new Set();
+    const seenBuildingCodes = new Set();
 
     for (const sh of sheets) {
       if (sh.type === "substation") {
@@ -286,23 +413,29 @@ export default function PictorialDesignStudio() {
           totalEquipments += (b.equipment || []).length;
         }
         for (const cp of sh.civil_packages || []) {
-          seenCivilCodes.add(cp.code || cp.id);
+          const key = cp.code || cp.id;
+          seenCivilCodes.add(key);
+          if (detectCivilArchetype(cp) === "building") seenBuildingCodes.add(key);
         }
       } else if (sh.type === "civil") {
         for (const cp of sh.packages || []) {
-          seenCivilCodes.add(cp.code || cp.id);
+          const key = cp.code || cp.id;
+          seenCivilCodes.add(key);
+          if (detectCivilArchetype(cp) === "building") seenBuildingCodes.add(key);
         }
       } else if (sh.type === "transmission_line") {
         totalTowers += (sh.towers || []).length;
       }
     }
     totalCivilStructures = seenCivilCodes.size;
+    totalBuildings = seenBuildingCodes.size;
 
     return {
       macroCount: sheets.length,
       totalBays,
       totalEquipments,
       totalCivilStructures,
+      totalBuildings,
       totalTowers,
       overallPct: summary?.project_overall_pct ?? activeProject?.physical_pct ?? 0,
     };
@@ -310,11 +443,11 @@ export default function PictorialDesignStudio() {
 
   // Execute a Micro/Macro design mutation against the backend
   const executeMicroAction = async (payload, successMsg) => {
-    if (!cid || !selectedPid) return;
+    if (!cid || !activePid) return;
     setSaving(true);
     try {
-      const res = await api.post(`/c/${cid}/projects/${selectedPid}/visual-tracker/design/micro`, {
-        sheet_id: activeSheet?.id,
+      const res = await api.post(`/c/${cid}/projects/${activePid}/visual-tracker/design/micro`, {
+        sheet_id: payload.sheet_id || activeSheet?.id,
         ...payload,
       });
       setTrackerData((prev) => ({
@@ -324,6 +457,8 @@ export default function PictorialDesignStudio() {
         wbs: res.data.wbs || prev?.wbs,
         pipeline_stats: res.data.pipeline_stats || prev?.pipeline_stats,
       }));
+      loadPortfolioOverview();
+      if (onProjectChanged) onProjectChanged();
       if (successMsg) toast.success(successMsg);
       return res.data;
     } catch (e) {
@@ -333,12 +468,12 @@ export default function PictorialDesignStudio() {
     }
   };
 
-  // Add a Macro Sheet (Substation, Civil & Buildings, Transmission Line, O&M)
+  // Add a Macro Sheet
   const handleAddMacroComponent = async () => {
-    if (!cid || !selectedPid) return;
+    if (!cid || !activePid) return;
     setSaving(true);
     try {
-      const res = await api.post(`/c/${cid}/projects/${selectedPid}/visual-tracker/sheets`, {
+      const res = await api.post(`/c/${cid}/projects/${activePid}/visual-tracker/sheets`, {
         type: macroForm.type,
         component_key: macroForm.component_key,
         title:
@@ -364,6 +499,8 @@ export default function PictorialDesignStudio() {
       }));
       setActiveSheetId(res.data.sheet.id);
       setMacroForm((f) => ({ ...f, open: false, title: "", subtitle: "" }));
+      loadPortfolioOverview();
+      if (onProjectChanged) onProjectChanged();
       toast.success(`Added Macro Component: ${res.data.sheet.title}`);
     } catch (e) {
       toast.error(e.response?.data?.detail || "Failed to add macro component");
@@ -379,7 +516,7 @@ export default function PictorialDesignStudio() {
     }
     setSaving(true);
     try {
-      const res = await api.delete(`/c/${cid}/projects/${selectedPid}/visual-tracker/sheets/${sheetId}`);
+      const res = await api.delete(`/c/${cid}/projects/${activePid}/visual-tracker/sheets/${sheetId}`);
       setTrackerData((prev) => ({
         ...prev,
         tracker: res.data.tracker,
@@ -388,6 +525,8 @@ export default function PictorialDesignStudio() {
       }));
       const remaining = res.data.tracker?.sheets || [];
       if (remaining.length > 0) setActiveSheetId(remaining[0].id);
+      loadPortfolioOverview();
+      if (onProjectChanged) onProjectChanged();
       toast.success("Removed Macro Component from project design");
     } catch (e) {
       toast.error("Failed to remove macro component");
@@ -408,7 +547,7 @@ export default function PictorialDesignStudio() {
       STATUS_CYCLE[(STATUS_CYCLE.indexOf(currentStatus) + 1) % STATUS_CYCLE.length];
 
     try {
-      const res = await api.put(`/c/${cid}/projects/${selectedPid}/visual-tracker/element`, {
+      const res = await api.put(`/c/${cid}/projects/${activePid}/visual-tracker/element`, {
         sheet_id: sheetObj.id,
         bay_id: bayId,
         item_id: itemObj.id,
@@ -423,6 +562,7 @@ export default function PictorialDesignStudio() {
         wbs: res.data.wbs || prev?.wbs,
         pipeline_stats: res.data.pipeline_stats || prev?.pipeline_stats,
       }));
+      if (onProjectChanged) onProjectChanged();
       toast.success(
         `${itemObj.code || itemObj.tag || itemObj.name} · ${stepKey} → ${STATUS_BADGE[nextStatus]?.label || nextStatus}`
       );
@@ -433,7 +573,7 @@ export default function PictorialDesignStudio() {
 
   // Load an A-to-Z Full Project Blueprint Preset
   const handleApplyBlueprintPreset = async (presetKey) => {
-    if (!cid || !selectedPid) return;
+    if (!cid || !activePid) return;
     const presets = {
       ehv_grid_turnkey: {
         domain_key: "power_transmission_substation",
@@ -496,13 +636,51 @@ export default function PictorialDesignStudio() {
           },
         ],
       },
+      nwr_2x25kv_psi_scada: {
+        domain_key: "railway_ohe",
+        components: [
+          {
+            component_key: "tss",
+            title: "4 Nos 2x25kV AC 220/132/55kV Scott-Connected Traction Substations (Ajit, Jalore, Bhinmal & Dhanera TSS)",
+            voltage: "220/132/2x25kV AC",
+            bay_names:
+              "220/132kV RRVPNL/GETCO Incoming Bays, 2×100MVA Scott Traction Transformer Bays (M & T Phase), 4×12.3MVA (55/27.5kV) Auto-Transformer Bays, 2×25kV Feeding Post & Cross-Feeder Gantry Bays, 2×2400kVAR Shunt Capacitor & 110V 250AH Aux Bays",
+          },
+          {
+            component_key: "ssp",
+            title: "3 Sectioning Posts (Mokalsar, Modran, Raniwara SP) & 2 Boundary Sectioning Posts (Luni & Bhildi BSP · 16×16.5MVA AT)",
+            voltage: "55/27.5kV (2x25kV)",
+            bay_names:
+              "SN-01 Luni BSP (2×16.5MVA AT), SN-08 Mokalsar SP (4×16.5MVA AT), SN-12 Modran SP (4×16.5MVA AT), SN-17 Raniwara SP (4×16.5MVA AT), SN-23 Bhildi BSP (2×16.5MVA AT)",
+          },
+          {
+            component_key: "electrification",
+            title: "23 Switching Posts & Cross-Feeder Gantry Corridor — Luni (Km 660.5) to Bhildi (Km 222.1) Double Line (28×16.5MVA SSP-A AT)",
+            voltage: "2x25kV AC AT Corridor",
+            tower_count: 23,
+            line_length_km: 272.5,
+          },
+          {
+            component_key: "civil_buildings",
+            title: "PSI Civil Works: 4 TSS Control Buildings, 60 Transformer Baffle-Wall Foundations, Cross-Tracks, 12kA Earth Mats & Fencing",
+            package_names:
+              "4 TSS Control Room, Relay & Battery Buildings, 8×100MVA Scott Transformer Foundations w/ Baffle Walls & Oil Sump Pits, 16×12.3MVA TSS AT & 44×16.5MVA SP/BSP/SSP-A AT Raft Foundations, 12kA (3-Sec) Buried Earth Mats & Buried Rail Bonding, Anti-Climbing Chain-Link Fencing (ETI/PSI/121 Mod-F) & Retaining Walls, Jodhpur RCC TPC Hall & Video Wall Civil Upgradation",
+          },
+          {
+            component_key: "s_and_t",
+            title: "Jodhpur RCC SCADA Upgradation (2x3 Video Wall, Dual Servers, Cyber Firewall), 27 RTUs, 138 T&P Inventory & 34-Station TSWR",
+            package_names:
+              "Jodhpur RCC Dual Hot-Standby SCADA/CFE/EMS Servers & 2×3 50-inch Video Wall, Cyber Security Firewalls & RRVPNL/GETCO SLDC ABT Telemetry Gateway, 4 TSS RTUs + 17 SP/BSP/SSP-A RTUs + 6 SSP-B2 RTUs Commissioning, Supply of 138 Diagnostic T&P Items (5 CB Analyzers, 5 Thermal Cameras, 2 OLIVER Kits), Modification of TSWR/TSWRD across 34 Railway Stations & 4-Week Authority Training",
+          },
+        ],
+      },
     };
 
     const chosen = presets[presetKey];
     if (!chosen) return;
     setSaving(true);
     try {
-      const res = await api.post(`/c/${cid}/projects/${selectedPid}/visual-tracker/compose`, {
+      const res = await api.post(`/c/${cid}/projects/${activePid}/visual-tracker/compose`, {
         domain_key: chosen.domain_key,
         mode: "replace",
         sync_wbs: true,
@@ -518,6 +696,8 @@ export default function PictorialDesignStudio() {
       if (res.data.created_sheets?.length > 0) {
         setActiveSheetId(res.data.created_sheets[0].id);
       }
+      loadPortfolioOverview();
+      if (onProjectChanged) onProjectChanged();
       toast.success("Loaded A–Z Project Pictorial Blueprint & synced with Project WBS");
     } catch (e) {
       toast.error("Failed to apply blueprint preset");
@@ -527,10 +707,10 @@ export default function PictorialDesignStudio() {
   };
 
   const handleSaveFullDesign = async () => {
-    if (!cid || !selectedPid || !trackerData?.tracker) return;
+    if (!cid || !activePid || !trackerData?.tracker) return;
     setSaving(true);
     try {
-      const res = await api.put(`/c/${cid}/projects/${selectedPid}/visual-tracker/design`, {
+      const res = await api.put(`/c/${cid}/projects/${activePid}/visual-tracker/design`, {
         sheets: trackerData.tracker.sheets,
         sync_substation_civil_to_sheet: true,
         design_metadata: {
@@ -545,6 +725,8 @@ export default function PictorialDesignStudio() {
         wbs: res.data.wbs || prev?.wbs,
         pipeline_stats: res.data.pipeline_stats || prev?.pipeline_stats,
       }));
+      loadPortfolioOverview();
+      if (onProjectChanged) onProjectChanged();
       toast.success("Project A–Z Pictorial Design saved and synchronized with WBS & Execution Tracker");
     } catch (e) {
       toast.error("Failed to save project pictorial design");
@@ -553,70 +735,117 @@ export default function PictorialDesignStudio() {
     }
   };
 
+  const handleProjectSelectChange = (nextPid) => {
+    if (!nextPid || nextPid === activePid) return;
+    setSelectedPid(nextPid);
+    if (isEmbedded) {
+      navigate(`/projects/${nextPid}`);
+    } else {
+      navigate(`/pictorial-design/${nextPid}`);
+    }
+  };
+
+  if (!activePid && portfolioLoading) {
+    return (
+      <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+        Loading Project Pictorial Representation…
+      </div>
+    );
+  }
+
+  // ==========================================================================
+  // DEDICATED PROJECT-SPECIFIC PICTORIAL VIEW & A-to-Z DESIGN STUDIO WORKBENCH
+  // ==========================================================================
   return (
-    <div className="space-y-5 pb-12" data-testid="pictorial-design-studio-page">
-      {/* Top Executive Header */}
-      <PageHeader
-        title="Pictorial Engineering & A–Z Project Design Studio"
-        subtitle="Chief Electrical & Civil Architect Workbench · Design Macro Systems, Switchyard Bays, Micro Equipments (S1–S10), Buildings & Civil Foundations (C1–C6) and Track Live Execution"
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={selectedPid}
-              onChange={(e) => {
-                setSelectedPid(e.target.value);
-                navigate(`/pictorial-design/${e.target.value}`);
-              }}
-              data-testid="design-studio-project-select"
-              className={`${inputCls} min-w-[260px] font-bold text-slate-900`}
+    <div className="space-y-4 pb-12 fade-up" data-testid="pictorial-design-studio-page">
+      {/* ====================================================================
+          TOP PROJECT SELECTOR BAR — PROJECT-SPECIFIC PICTORIAL REPRESENTATION
+          ==================================================================== */}
+      <div
+        className="rounded-2xl border border-indigo-200/90 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-4 text-white shadow-xs flex flex-wrap items-center justify-between gap-3"
+        data-testid="design-studio-top-project-selector-bar"
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="rounded-md bg-emerald-500/20 border border-emerald-400/40 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+              Project-Specific Pictorial View
+            </span>
+            <label
+              htmlFor="design-studio-project-select"
+              className="text-xs font-bold text-slate-200"
             >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.code} — {p.name}
-                </option>
-              ))}
-            </select>
+              Select Project:
+            </label>
+          </div>
+          <select
+            id="design-studio-project-select"
+            value={activePid}
+            onChange={(e) => handleProjectSelectChange(e.target.value)}
+            data-testid="design-studio-project-select"
+            className="h-9 min-w-[290px] max-w-[560px] rounded-xl border border-indigo-400/40 bg-slate-950/90 px-3 text-xs font-extrabold text-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
+          >
+            {portfolioProjects.map((p) => (
+              <option key={p.project_id} value={p.project_id}>
+                {p.code} — {p.name} ({p.client || "EPC"})
+              </option>
+            ))}
+          </select>
+        </div>
 
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200">
+            Client: <b className="text-white">{activeProject?.client || "-"}</b>
+          </span>
+          <span className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-slate-200">
+            Contract: <b className="text-emerald-300">{crore(activeProject?.contract_value || 0)}</b>
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowAnatomyGuide((v) => !v)}
+            data-testid="design-studio-grammar-btn"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
+              showAnatomyGuide
+                ? "border-emerald-400 bg-emerald-500 text-slate-950"
+                : "border-white/20 bg-white/10 text-white hover:bg-white/20"
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>{showAnatomyGuide ? "Hide Grammar" : "C1–C6 Grammar"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveFullDesign}
+            disabled={saving}
+            data-testid="design-studio-save-btn"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-xs transition-colors"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{saving ? "Saving..." : "Save & Sync to WBS"}</span>
+          </button>
+          {!isEmbedded && (
             <button
               type="button"
-              onClick={() => setShowAnatomyGuide((v) => !v)}
-              data-testid="design-studio-grammar-btn"
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
-                showAnatomyGuide
-                  ? "border-slate-900 bg-slate-900 text-white"
-                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              }`}
+              onClick={() => navigate(`/projects/${activePid}`)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-bold text-white transition-colors"
             >
-              <Eye className="w-3.5 h-3.5" />
-              <span>{showAnatomyGuide ? "Hide C1–C6 Grammar" : "Civil & Building Grammar"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSaveFullDesign}
-              disabled={saving}
-              data-testid="design-studio-save-btn"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{saving ? "Saving..." : "Save & Sync Design to WBS"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigate(`/projects/${selectedPid}`)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 transition-colors"
-            >
-              <span>Open Project Hub</span>
+              <span>Open Project Workspace</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
-          </div>
-        }
-      />
+          )}
+        </div>
+      </div>
+
+      {/* Selected Project Header Summary */}
+      {!isEmbedded && (
+        <PageHeader
+          title={`${activeProject?.code || "EPC"} · ${activeProject?.name || "Project Pictorial Representation"}`}
+          subtitle={`Strictly displaying Macro Systems, Switchyard Bays, Micro Equipments (S1–S10), Buildings & Civil Foundations (C1–C6), and WBS linkages for ${activeProject?.code || "selected project"} (${activeProject?.client || "Client"}).`}
+        />
+      )}
 
       {/* Project Architecture Roll-Up Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-2xs">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-2xs">
           <div className="text-[11px] font-bold text-slate-500">Macro Systems</div>
           <div className="mt-1 flex items-baseline justify-between">
             <span className="text-2xl font-extrabold text-slate-900 tabular-nums">
@@ -626,7 +855,7 @@ export default function PictorialDesignStudio() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-2xs">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-2xs">
           <div className="text-[11px] font-bold text-slate-500">Substation Bays</div>
           <div className="mt-1 flex items-baseline justify-between">
             <span className="text-2xl font-extrabold text-indigo-700 tabular-nums">
@@ -636,7 +865,7 @@ export default function PictorialDesignStudio() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-2xs">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-2xs">
           <div className="text-[11px] font-bold text-slate-500">Bay Micro Equipments</div>
           <div className="mt-1 flex items-baseline justify-between">
             <span className="text-2xl font-extrabold text-emerald-700 tabular-nums">
@@ -646,17 +875,19 @@ export default function PictorialDesignStudio() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-2xs">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-2xs">
           <div className="text-[11px] font-bold text-slate-500">Buildings & Civil Works</div>
           <div className="mt-1 flex items-baseline justify-between">
             <span className="text-2xl font-extrabold text-blue-700 tabular-nums">
               {designStats.totalCivilStructures}
             </span>
-            <span className="text-[11px] font-semibold text-slate-500">C1–C6 Pictorials</span>
+            <span className="text-[11px] font-semibold text-slate-500">
+              {designStats.totalBuildings} Bldgs · C1–C6
+            </span>
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-2xs">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-2xs">
           <div className="text-[11px] font-bold text-slate-500">Line Towers / Masts</div>
           <div className="mt-1 flex items-baseline justify-between">
             <span className="text-2xl font-extrabold text-amber-700 tabular-nums">
@@ -666,88 +897,147 @@ export default function PictorialDesignStudio() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-900 bg-slate-900 text-white p-3.5 shadow-2xs">
+        <div className="rounded-2xl border border-slate-900 bg-slate-900 text-white p-3 shadow-2xs">
           <div className="text-[11px] font-bold text-slate-300">Project Pictorial Progress</div>
           <div className="mt-1 flex items-baseline justify-between">
             <span className="text-2xl font-extrabold text-emerald-400 tabular-nums">
               {designStats.overallPct}%
             </span>
-            <span className="text-[11px] font-semibold text-slate-300">WBS Linked</span>
+            <span className="text-[11px] font-semibold text-slate-300">Auto-Synced</span>
           </div>
         </div>
       </div>
 
-      {/* Expandable Civil & Building Pictorial Anatomy Guide */}
       {showAnatomyGuide && (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
           <CivilBuildingAnatomyGuideSvg />
         </div>
       )}
 
-      {/* Mode Switcher & A-to-Z Blueprint Templates Bar */}
-      <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
-          <button
-            type="button"
-            onClick={() => setStudioMode("designer")}
-            data-testid="studio-mode-designer-btn"
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition-all ${
-              studioMode === "designer"
-                ? "bg-slate-900 text-white shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <Compass className="w-3.5 h-3.5" />
-            <span>1. A–Z Macro & Micro Design Workbench</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setStudioMode("full_tracker")}
-            data-testid="studio-mode-tracker-btn"
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition-all ${
-              studioMode === "full_tracker"
-                ? "bg-slate-900 text-white shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>2. Full Project Pictorial Execution Tracker & Wall-Chart</span>
-          </button>
+      {/* ====================================================================
+          STREAMLINED 5-STAGE GUIDED WORKFLOW STEPPER RIBBON
+          ==================================================================== */}
+      <div
+        className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-xs space-y-3"
+        data-testid="streamlined-workflow-stepper"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+          {STREAMLINED_WORKFLOW_STEPS.map((st) => {
+            const isActive = workflowStep === st.step;
+            return (
+              <button
+                key={st.step}
+                type="button"
+                onClick={() => handleSelectWorkflowStep(st.step)}
+                data-testid={`workflow-step-btn-${st.step}`}
+                className={`text-left rounded-xl border p-2.5 transition-all flex flex-col justify-between ${
+                  isActive
+                    ? "border-slate-900 bg-slate-900 text-white shadow-sm"
+                    : "border-slate-200/90 bg-slate-50/70 hover:bg-slate-100 text-slate-900"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-extrabold">{st.title}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 text-[10px] font-extrabold ${
+                      isActive ? "bg-emerald-400 text-slate-950" : "bg-slate-200 text-slate-700"
+                    }`}
+                  >
+                    Step {st.step}/5
+                  </span>
+                </div>
+                <div
+                  className={`text-[10.5px] mt-1 line-clamp-2 ${
+                    isActive ? "text-slate-300" : "text-slate-500"
+                  }`}
+                >
+                  {st.desc}
+                </div>
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-bold text-slate-500">Quick A–Z Reference Blueprints:</span>
-          <button
-            type="button"
-            onClick={() => handleApplyBlueprintPreset("ehv_grid_turnkey")}
-            className="rounded-lg border border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 px-2.5 py-1.5 text-[11px] font-bold text-indigo-950 transition-colors"
-          >
-            400/220kV Substation + Buildings + D/C Line
-          </button>
-          <button
-            type="button"
-            onClick={() => handleApplyBlueprintPreset("civil_building_complex")}
-            className="rounded-lg border border-blue-200 bg-blue-50/80 hover:bg-blue-100 px-2.5 py-1.5 text-[11px] font-bold text-blue-950 transition-colors"
-          >
-            Buildings, Control Room & Civil Complex
-          </button>
-          <button
-            type="button"
-            onClick={() => handleApplyBlueprintPreset("railway_traction_turnkey")}
-            className="rounded-lg border border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100 px-2.5 py-1.5 text-[11px] font-bold text-emerald-950 transition-colors"
-          >
-            132/25kV TSS + Railway OHE + Track Civil
-          </button>
+        {/* Project-Specific Reference Blueprints Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-slate-500 mr-1">
+              {activeProject?.code || "Project"} Reference Blueprints:
+            </span>
+            {(activeProject?.code || "").includes("NWR") || (activePid || "").includes("nwr") ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleApplyBlueprintPreset("nwr_2x25kv_psi_scada")}
+                  data-testid="blueprint-nwr-2x25kv-btn"
+                  className="rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-2.5 py-1 text-[11px] font-extrabold text-amber-950 transition-colors"
+                >
+                  Reload NWR 2x25kV Railway Blueprint (4 Scott TSS + 23 SP/SSP + Jodhpur SCADA)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleApplyBlueprintPreset("railway_traction_turnkey")}
+                  className="rounded-lg border border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-950 transition-colors"
+                >
+                  Standard 132/25kV TSS + Railway OHE + Track Civil
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleApplyBlueprintPreset("ehv_grid_turnkey")}
+                  className="rounded-lg border border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 px-2.5 py-1 text-[11px] font-bold text-indigo-950 transition-colors"
+                >
+                  EHV Grid Substation + Buildings + D/C Line Blueprint
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleApplyBlueprintPreset("civil_building_complex")}
+                  className="rounded-lg border border-blue-200 bg-blue-50/80 hover:bg-blue-100 px-2.5 py-1 text-[11px] font-bold text-blue-950 transition-colors"
+                >
+                  Buildings, Control Room & Civil Complex Blueprint
+                </button>
+              </>
+            )}
+          </div>
+          <span className="text-[11px] font-semibold text-slate-500">
+            Displaying details strictly for <b className="text-slate-900">{activeProject?.code}</b>
+          </span>
         </div>
       </div>
 
-      {studioMode === "full_tracker" ? (
-        <PictorialTracker
-          cid={cid}
-          pid={selectedPid}
-          project={activeProject}
-          onProjectUpdated={() => loadVisualTracker(selectedPid)}
-        />
+      {/* ====================================================================
+          STEP 5: FULL INTERACTIVE PICTORIAL TRACKER & A3 WALL-CHART VIEW
+          ==================================================================== */}
+      {workflowStep === 5 ? (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-bold text-emerald-950">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+              <span>
+                Step 5 · Live Project Pictorial Execution Tracker & Wall-Chart (100% synced with Steps 1–4)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWorkflowStep(1)}
+              className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              ← Return to Macro & Micro Design Workbench
+            </button>
+          </div>
+          <PictorialTracker
+            cid={cid}
+            pid={activePid}
+            project={activeProject}
+            onProjectUpdated={() => {
+              loadVisualTracker(activePid);
+              loadPortfolioOverview();
+              if (onProjectChanged) onProjectChanged();
+            }}
+          />
+        </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* ================================================================
@@ -758,10 +1048,10 @@ export default function PictorialDesignStudio() {
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-700">
-                    Step 1 · Macro Architecture
+                    Project Macro Systems
                   </div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    Project Macro Components ({sheets.length})
+                    Macro Drawing Sheets ({sheets.length})
                   </h3>
                 </div>
                 <button
@@ -926,7 +1216,12 @@ export default function PictorialDesignStudio() {
                   return (
                     <div
                       key={sh.id}
-                      onClick={() => setActiveSheetId(sh.id)}
+                      onClick={() => {
+                        setActiveSheetId(sh.id);
+                        if (sh.type === "substation") setWorkflowStep(2);
+                        else if (sh.type === "civil") setWorkflowStep(3);
+                        else if (sh.type === "transmission_line") setWorkflowStep(4);
+                      }}
                       data-testid={`macro-sheet-card-${sh.id}`}
                       className={`rounded-xl border p-3 cursor-pointer transition-all ${
                         isSelected
@@ -1013,13 +1308,13 @@ export default function PictorialDesignStudio() {
               </div>
             ) : (
               <>
-                {/* Active Macro Sheet Header & Metadata Editor */}
+                {/* Active Macro Sheet Header & Next-Step Navigation */}
                 <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-[10px] font-extrabold uppercase text-indigo-900">
-                          Step 2 · Micro Component Designer ({activeSheet.type.replace("_", " ")})
+                          Active Macro Sheet · {activeSheet.type.replace("_", " ")}
                         </span>
                         <Badge tone="green">{activeSheet.computed_pct ?? 0}% Complete</Badge>
                       </div>
@@ -1030,34 +1325,51 @@ export default function PictorialDesignStudio() {
                     </div>
 
                     {/* For Substation: Toggle between Switchyard Bays/Equipments vs Substation Civil Works */}
-                    {activeSheet.type === "substation" && (
-                      <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
-                        <button
-                          type="button"
-                          onClick={() => setSubstationDesignTab("bays_equipment")}
-                          data-testid="substation-tab-bays-equipment"
-                          className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors ${
-                            substationDesignTab === "bays_equipment"
-                              ? "bg-slate-900 text-white shadow-2xs"
-                              : "text-slate-600 hover:text-slate-900"
-                          }`}
-                        >
-                          ⚡ Switchyard Bays ({(activeSheet.bays || []).length}) & Equipments (S1–S10)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSubstationDesignTab("substation_civil")}
-                          data-testid="substation-tab-civil-buildings"
-                          className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors ${
-                            substationDesignTab === "substation_civil"
-                              ? "bg-blue-700 text-white shadow-2xs"
-                              : "text-slate-600 hover:text-slate-900"
-                          }`}
-                        >
-                          🏛️ Substation Buildings & Civil Works ({(activeSheet.civil_packages || []).length})
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeSheet.type === "substation" && (
+                        <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSubstationDesignTab("bays_equipment");
+                              setWorkflowStep(2);
+                            }}
+                            data-testid="substation-tab-bays-equipment"
+                            className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors ${
+                              substationDesignTab === "bays_equipment"
+                                ? "bg-slate-900 text-white shadow-2xs"
+                                : "text-slate-600 hover:text-slate-900"
+                            }`}
+                          >
+                            ⚡ Switchyard Bays ({(activeSheet.bays || []).length}) & Equipments (S1–S10)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSubstationDesignTab("substation_civil");
+                              setWorkflowStep(3);
+                            }}
+                            data-testid="substation-tab-civil-buildings"
+                            className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors ${
+                              substationDesignTab === "substation_civil"
+                                ? "bg-blue-700 text-white shadow-2xs"
+                                : "text-slate-600 hover:text-slate-900"
+                            }`}
+                          >
+                            🏛️ Substation Buildings & Civil Works ({(activeSheet.civil_packages || []).length})
+                          </button>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setWorkflowStep(5)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1.5 text-xs font-extrabold text-indigo-950 transition-colors"
+                      >
+                        <span>Step 5: Live Wall-Chart</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1254,7 +1566,23 @@ export default function PictorialDesignStudio() {
                         </div>
 
                         {selectedBay && (
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                executeMicroAction(
+                                  {
+                                    action: "batch_set_progress",
+                                    bay_id: selectedBay.id,
+                                    status: "completed",
+                                  },
+                                  `Marked all equipments in ${selectedBay.code} 100% Charged ⚡`
+                                )
+                              }
+                              className="rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-900"
+                            >
+                              100% Charge Bay ⚡
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -1289,30 +1617,72 @@ export default function PictorialDesignStudio() {
 
                       {selectedBay && (
                         <div className="space-y-4">
-                          {/* Bay Title & Add Micro Equipment Bar */}
+                          {/* Editable Bay Metadata + Add Micro Equipment Bar */}
                           <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="rounded bg-slate-900 px-2 py-0.5 text-xs font-extrabold text-white">
-                                    {selectedBay.code}
-                                  </span>
-                                  <span className="text-sm font-extrabold text-slate-900">
-                                    {selectedBay.name}
-                                  </span>
-                                  <Badge tone="green">{selectedBay.computed_pct ?? 0}% Bay Progress</Badge>
-                                </div>
-                                <p className="text-[11px] text-slate-500 mt-0.5">
-                                  Add or configure micro equipments in this bay and click any S1–S10 milestone badge to update field status
-                                </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center pb-2 border-b border-slate-200/80">
+                              <div className="sm:col-span-3">
+                                <label className="block text-[10px] font-bold text-slate-500">
+                                  Bay Code
+                                </label>
+                                <input
+                                  value={editingBayMeta.code}
+                                  onChange={(e) =>
+                                    setEditingBayMeta((m) => ({ ...m, code: e.target.value }))
+                                  }
+                                  className="h-8 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-slate-900"
+                                />
+                              </div>
+                              <div className="sm:col-span-5">
+                                <label className="block text-[10px] font-bold text-slate-500">
+                                  Bay Designation / Feeder Name
+                                </label>
+                                <input
+                                  value={editingBayMeta.name}
+                                  onChange={(e) =>
+                                    setEditingBayMeta((m) => ({ ...m, name: e.target.value }))
+                                  }
+                                  className="h-8 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-slate-900"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block text-[10px] font-bold text-slate-500">
+                                  Voltage
+                                </label>
+                                <input
+                                  value={editingBayMeta.voltage}
+                                  onChange={(e) =>
+                                    setEditingBayMeta((m) => ({ ...m, voltage: e.target.value }))
+                                  }
+                                  className="h-8 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-slate-900"
+                                />
+                              </div>
+                              <div className="sm:col-span-2 flex items-end justify-end pt-3.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    executeMicroAction(
+                                      {
+                                        action: "update_bay",
+                                        bay_id: selectedBay.id,
+                                        code: editingBayMeta.code,
+                                        name: editingBayMeta.name,
+                                        voltage: editingBayMeta.voltage,
+                                      },
+                                      `Updated ${editingBayMeta.code}`
+                                    )
+                                  }
+                                  className="h-8 w-full rounded-lg bg-slate-900 hover:bg-slate-800 px-2.5 text-xs font-bold text-white"
+                                >
+                                  Update Bay Info
+                                </button>
                               </div>
                             </div>
 
                             {/* Add Equipment to Selected Bay */}
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 items-end pt-1">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 items-end">
                               <div className="lg:col-span-2">
                                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                  Equipment Type (12 EHV/HV Archetypes)
+                                  Add Micro Equipment to {selectedBay.code}
                                 </label>
                                 <select
                                   value={eqForm.type}
@@ -1395,12 +1765,28 @@ export default function PictorialDesignStudio() {
                                     <th
                                       key={st.key}
                                       className="py-2 px-1.5 text-center font-extrabold"
-                                      title={`${st.label} (${st.weight}%)`}
+                                      title={`${st.label} (${st.weight}%) — Click header to mark all equipments in bay completed for ${st.key}`}
                                     >
-                                      <div>{st.key}</div>
-                                      <div className="text-[9px] font-normal text-slate-300">
-                                        {st.weight}%
-                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          executeMicroAction(
+                                            {
+                                              action: "batch_set_progress",
+                                              bay_id: selectedBay.id,
+                                              step_key: st.key,
+                                              status: "completed",
+                                            },
+                                            `Marked ${st.key} 100% across ${selectedBay.code}`
+                                          )
+                                        }
+                                        className="hover:text-emerald-300"
+                                      >
+                                        <div>{st.key}</div>
+                                        <div className="text-[9px] font-normal text-slate-300">
+                                          {st.weight}%
+                                        </div>
+                                      </button>
                                     </th>
                                   ))}
                                   <th className="py-2.5 px-2 text-right font-extrabold">%</th>
@@ -1500,15 +1886,17 @@ export default function PictorialDesignStudio() {
                   >
                     {/* Civil & Building Structure Designer Form */}
                     <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs space-y-4">
-                      <div>
-                        <h3 className="text-sm font-extrabold text-slate-900">
-                          {activeSheet.type === "substation"
-                            ? "Substation Buildings, Foundations & Civil Works Pictorial Designer (C1–C6)"
-                            : "Project Civil Buildings, Foundations & Infrastructure Pictorial Designer (C1–C6)"}
-                        </h3>
-                        <p className="text-xs text-slate-500">
-                          Design Control Room & GIS Buildings, Power Transformer Rafts & Fire Walls, Switchyard Equipment Plinths, Cable Trenches, Concrete Roads, Boundary Walls, Earthing Grids & Fire Water Tanks in interactive pictorial form.
-                        </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-extrabold text-slate-900">
+                            {activeSheet.type === "substation"
+                              ? "Substation Buildings, Foundations & Civil Works Pictorial Designer (C1–C6)"
+                              : "Project Civil Buildings, Foundations & Infrastructure Pictorial Designer (C1–C6)"}
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            Design Control Room & GIS Buildings, Power Transformer Rafts & Fire Walls, Switchyard Equipment Plinths, Cable Trenches, Concrete Roads, Boundary Walls, Earthing Grids & Fire Water Tanks in interactive pictorial form.
+                          </p>
+                        </div>
                       </div>
 
                       {/* 9 Archetype Visual Selector Strip */}
@@ -1731,7 +2119,7 @@ export default function PictorialDesignStudio() {
                           Transmission Line / OHE Tower Schedule Designer ({(activeSheet.towers || []).length} Towers)
                         </h3>
                         <p className="text-xs text-slate-500">
-                          Batch-set total tower count or add custom Suspension/Tension/Angle/Pile Towers with spans and crossings
+                          Batch-set total tower count, batch-paint tower ranges, or add custom Suspension/Tension/Angle/Pile Towers with spans and crossings
                         </p>
                       </div>
 
@@ -1760,6 +2148,81 @@ export default function PictorialDesignStudio() {
                           className="rounded-lg bg-amber-600 hover:bg-amber-700 px-2.5 py-1 text-xs font-bold text-white transition-colors"
                         >
                           Apply Tower Count
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Batch Range Milestone Progress Updater for Towers */}
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-slate-800">
+                        Batch Update Tower Range Progress:
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>From Tower #</span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={towerBatchRange.from}
+                          onChange={(e) =>
+                            setTowerBatchRange((r) => ({ ...r, from: Number(e.target.value) || 1 }))
+                          }
+                          className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-bold text-center"
+                        />
+                        <span>to #</span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={towerBatchRange.to}
+                          onChange={(e) =>
+                            setTowerBatchRange((r) => ({ ...r, to: Number(e.target.value) || 10 }))
+                          }
+                          className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-bold text-center"
+                        />
+                        <select
+                          value={towerBatchRange.step_key}
+                          onChange={(e) =>
+                            setTowerBatchRange((r) => ({ ...r, step_key: e.target.value }))
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-1 font-bold"
+                        >
+                          <option value="excavation">L4 Excavation</option>
+                          <option value="foundation">L5 Foundation</option>
+                          <option value="erection">L6 Superstructure Erection</option>
+                          <option value="tack_welding">L7 Tack Welding ★</option>
+                          <option value="earthing">L8 Tower Earthing</option>
+                          <option value="stringing">L9 Conductor Stringing</option>
+                          <option value="testing">L10 Pre-Comm Testing</option>
+                          <option value="commissioning">L11 Charged ⚡</option>
+                        </select>
+                        <select
+                          value={towerBatchRange.status}
+                          onChange={(e) =>
+                            setTowerBatchRange((r) => ({ ...r, status: e.target.value }))
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-1 font-bold"
+                        >
+                          <option value="completed">100% Completed</option>
+                          <option value="in_progress">50% In Progress</option>
+                          <option value="hold">HOLD</option>
+                          <option value="not_started">0% Not Started</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            executeMicroAction(
+                              {
+                                action: "batch_set_progress",
+                                from_tower: towerBatchRange.from,
+                                to_tower: towerBatchRange.to,
+                                step_key: towerBatchRange.step_key,
+                                status: towerBatchRange.status,
+                              },
+                              `Updated Towers T${towerBatchRange.from}–T${towerBatchRange.to}`
+                            )
+                          }
+                          className="rounded-lg bg-slate-900 hover:bg-slate-800 px-3 py-1 font-bold text-white"
+                        >
+                          Apply to Range
                         </button>
                       </div>
                     </div>

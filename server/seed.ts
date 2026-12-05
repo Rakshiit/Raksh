@@ -22,8 +22,14 @@ import {
   type VisualStatus,
   type VisualStepTemplate,
 } from "./core.ts";
+import {
+  buildNwrLuniBhildiRailwayVisualTracker,
+  ensureNwrLuniBhildiRailwayProject,
+} from "./nwr_railway_seed.ts";
 
-const DATA_FILE = path.join(os.tmpdir(), "jkee_erp_store.json");
+export { buildNwrLuniBhildiRailwayVisualTracker, ensureNwrLuniBhildiRailwayProject };
+
+const DATA_FILE = path.join(os.tmpdir(), "jkee_erp_store_v3_nwr.json");
 
 export interface DbStore {
   companies: Record<string, any>[];
@@ -217,6 +223,9 @@ export function initSeed() {
       const loaded = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
       if (loaded && Array.isArray(loaded.companies) && loaded.companies.length > 0) {
         Object.assign(db, loaded);
+        for (const comp of db.companies) {
+          ensureNwrLuniBhildiRailwayProject(comp.id, comp.short_code || "JKEE", col);
+        }
         return;
       }
     } catch {
@@ -1567,9 +1576,14 @@ export function initSeed() {
       const vt =
         proj.id === pidOptcl || (proj.code || "").includes("OD-2605")
           ? buildOptclBaisingaVisualTracker(proj.id, prefix)
+          : (proj.code || "").includes("NWR-2506") || (proj.id || "").includes("nwr_psi")
+          ? buildNwrLuniBhildiRailwayVisualTracker(proj.id, prefix)
           : buildDefaultProjectVisualTracker(proj, prefix);
       col(cid, "visual_trackers").push(vt);
     }
+
+    // Seed North Western Railway 2x25kV AC Traction Substation, 23 SP/SSP/BSP & SCADA Project (ELCJUPSI-LN-BLDI24-25T10R)
+    ensureNwrLuniBhildiRailwayProject(cid, prefix, col);
   }
 
   persistDb();
